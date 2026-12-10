@@ -19,11 +19,15 @@ on:
     types:
       - published
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to rebuild (defaults to the selected ref)
+        type: string
 
 # Never run more than one release build for the same tag at a time, so reruns
 # or overlapping triggers can't race each other while uploading assets.
 concurrency:
-  group: release-binary-${{ github.event.release.tag_name || github.ref }}
+  group: release-binary-${{ github.event.release.tag_name || inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 # We need this to be able to upload releases
@@ -45,7 +49,7 @@ jobs:
         id: get_release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag || github.ref_name }}
         run: |
           tag=$(gh release view --json tagName --jq .tagName -- "$RELEASE_TAG")
           echo "tag_name=$tag" >> "$GITHUB_OUTPUT"
@@ -88,7 +92,6 @@ jobs:
             os: ubuntu-latest
             rust: stable
             target: x86_64-unknown-linux-gnu
-            strip: x86_64-linux-gnu-strip
           - build: x86_64-gnu-v2
             os: ubuntu-latest
             rust: stable
@@ -103,60 +106,50 @@ jobs:
             os: ubuntu-latest
             rust: stable
             target: x86_64-unknown-linux-musl
-            strip: x86_64-linux-musl-strip
           - build: armv5te-gnueabi
             os: ubuntu-latest
             rust: stable
             target: armv5te-unknown-linux-gnueabi
-            strip: arm-linux-gnueabi-strip
             qemu: qemu-arm
           - build: armv6-gnueabi
             os: ubuntu-latest
             rust: stable
             target: arm-unknown-linux-gnueabi
-            strip: arm-linux-gnueabi-strip
             qemu: qemu-arm
           - build: arm-gnueabihf
             os: ubuntu-latest
             rust: stable
             target: armv7-unknown-linux-gnueabihf
-            strip: arm-linux-gnueabihf-strip
             qemu: qemu-arm
           - build: arm-musleabi
             os: ubuntu-latest
             rust: stable
             target: arm-unknown-linux-musleabi
-            strip: arm-linux-musleabi-strip
             qemu: qemu-arm
           - build: arm-musleabihf
             os: ubuntu-latest
             rust: stable
             target: arm-unknown-linux-musleabihf
-            strip: arm-linux-musleabihf-strip
             qemu: qemu-arm
           - build: aarch64-gnu
             os: ubuntu-latest
             rust: stable
             target: aarch64-unknown-linux-gnu
-            strip: aarch64-linux-gnu-strip
             qemu: qemu-aarch64
           - build: aarch64-musl
             os: ubuntu-latest
             rust: stable
             target: aarch64-unknown-linux-musl
-            strip: aarch64-linux-musl-strip
             qemu: qemu-aarch64
           - build: i686-gnu
             os: ubuntu-latest
             rust: stable
             target: i686-unknown-linux-gnu
-            strip: x86_64-linux-gnu-strip
             qemu: i386
           - build: riscv64gc-gnu
             os: ubuntu-latest
             rust: stable
             target: riscv64gc-unknown-linux-gnu
-            strip: riscv64-linux-gnu-strip
             qemu: qemu-riscv64
           # macOS builds
           - build: x86_64-macos
@@ -200,22 +193,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-
-      - name: Install packages (Ubuntu)
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          # Install musl tools if needed
-          if [[ "${{ matrix.target }}" == *musl* ]]; then
-            sudo apt-get update && sudo apt-get install -y musl-tools
-          fi
-          # Install cross-compilation toolchains
-          if [[ "${{ matrix.target }}" == arm* ]]; then
-            sudo apt-get update && sudo apt-get install -y binutils-arm-linux-gnueabihf
-          fi
-          if [[ "${{ matrix.target }}" == aarch64* ]]; then
-            sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu
-          fi
+        with:
+          ref: refs/tags/${{ needs.resolve-release.outputs.tag_name }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -252,35 +231,13 @@ jobs:
           if [[ -n "${{ matrix.cpu }}" ]]; then
             export RUSTFLAGS="-C target-cpu=${{ matrix.cpu }}"
           fi
-          ${{ env.CARGO }} build --verbose --release ${{ env.TARGET_FLAGS }}
+          ${{ env.CARGO }} build --verbose --release --config 'profile.release.strip="symbols"' ${{ env.TARGET_FLAGS }}
           if [[ "${{ matrix.os }}" == windows-* ]]; then
             bin="target/${{ matrix.target }}/release/lychee.exe"
           else
             bin="target/${{ matrix.target }}/release/lychee"
           fi
           echo "BIN=$bin" >> $GITHUB_ENV
-
-      - name: Strip release binary (macOS)
-        if: startsWith(matrix.os, 'macos-')
-        shell: bash
-        run: strip "$BIN"
-
-      - name: Strip release binary (native Linux host)
-        # The native x86_64-unknown-linux-gnu build does not go through cross,
-        # so strip it directly on the runner.
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        shell: bash
-        run: strip "$BIN"
-
-      - name: Strip release binary (cross)
-        if: env.CARGO == 'cross'
-        shell: bash
-        run: |
-          docker run --rm -v \
-            "$PWD/target:/target:Z" \
-            "ghcr.io/cross-rs/${{ matrix.target }}:main" \
-            "${{ matrix.strip }}" \
-            "/$BIN"
 
       - name: Determine archive name
         shell: bash
@@ -428,6 +385,8 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.resolve-release.outputs.tag_name }}
       - uses: cargo-bins/cargo-binstall@main
 
       - name: Point binstall at this release
