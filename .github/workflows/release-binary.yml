@@ -94,11 +94,33 @@ jobs:
             rust: stable
             target: x86_64-unknown-linux-gnu
             strip: x86_64-linux-gnu-strip
+          - build: x86_64-gnu-v2
+            os: ubuntu-latest
+            rust: stable
+            target: x86_64-unknown-linux-gnu
+            cpu: x86-64-v2
+          - build: x86_64-gnu-v3
+            os: ubuntu-latest
+            rust: stable
+            target: x86_64-unknown-linux-gnu
+            cpu: x86-64-v3
           - build: x86_64-musl
             os: ubuntu-latest
             rust: stable
             target: x86_64-unknown-linux-musl
             strip: x86_64-linux-musl-strip
+          - build: armv5te-gnueabi
+            os: ubuntu-latest
+            rust: stable
+            target: armv5te-unknown-linux-gnueabi
+            strip: arm-linux-gnueabi-strip
+            qemu: qemu-arm
+          - build: armv6-gnueabi
+            os: ubuntu-latest
+            rust: stable
+            target: arm-unknown-linux-gnueabi
+            strip: arm-linux-gnueabi-strip
+            qemu: qemu-arm
           - build: arm-gnueabihf
             os: ubuntu-latest
             rust: stable
@@ -135,11 +157,27 @@ jobs:
             target: i686-unknown-linux-gnu
             strip: x86_64-linux-gnu-strip
             qemu: i386
+          - build: riscv64gc-gnu
+            os: ubuntu-latest
+            rust: stable
+            target: riscv64gc-unknown-linux-gnu
+            strip: riscv64-linux-gnu-strip
+            qemu: qemu-riscv64
           # macOS builds
           - build: x86_64-macos
-            os: macos-latest
+            os: macos-15-intel
             rust: stable
             target: x86_64-apple-darwin
+          - build: x86_64-macos-v2
+            os: macos-15-intel
+            rust: stable
+            target: x86_64-apple-darwin
+            cpu: x86-64-v2
+          - build: x86_64-macos-v3
+            os: macos-15-intel
+            rust: stable
+            target: x86_64-apple-darwin
+            cpu: x86-64-v3
           - build: aarch64-macos
             os: macos-latest
             rust: stable
@@ -149,6 +187,16 @@ jobs:
             os: windows-latest
             rust: stable
             target: x86_64-pc-windows-msvc
+          - build: x86_64-windows-msvc-v2
+            os: windows-latest
+            rust: stable
+            target: x86_64-pc-windows-msvc
+            cpu: x86-64-v2
+          - build: x86_64-windows-msvc-v3
+            os: windows-latest
+            rust: stable
+            target: x86_64-pc-windows-msvc
+            cpu: x86-64-v3
           - build: aarch64-windows-msvc
             os: windows-11-arm
             rust: stable
@@ -206,6 +254,9 @@ jobs:
       - name: Build release binary
         shell: bash
         run: |
+          if [[ -n "${{ matrix.cpu }}" ]]; then
+            export RUSTFLAGS="-C target-cpu=${{ matrix.cpu }}"
+          fi
           ${{ env.CARGO }} build --verbose --release ${{ env.TARGET_FLAGS }}
           if [[ "${{ matrix.os }}" == windows-* ]]; then
             bin="target/${{ matrix.target }}/release/lychee.exe"
@@ -215,7 +266,7 @@ jobs:
           echo "BIN=$bin" >> $GITHUB_ENV
 
       - name: Strip release binary (macOS)
-        if: matrix.os == 'macos-latest'
+        if: startsWith(matrix.os, 'macos-')
         shell: bash
         run: strip "$BIN"
 
@@ -239,7 +290,11 @@ jobs:
       - name: Determine archive name
         shell: bash
         run: |
-          echo "ARCHIVE=lychee-${{ matrix.target }}" >> $GITHUB_ENV
+          archive="lychee-${{ matrix.target }}"
+          if [[ -n "${{ matrix.cpu }}" ]]; then
+            archive="$archive-${{ matrix.cpu }}"
+          fi
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
 
       - name: Creating directory for archive
         shell: bash
@@ -369,11 +424,11 @@ jobs:
       - name: Upload release asset digests
         uses: actions/upload-artifact@v7
         with:
-          # Artifact names must be unique within a run, so key it on the target.
+          # Include the CPU suffix for optimized builds of the same target.
           # Glob every *.sha256 instead of a single file because the aarch64-macos
           # job produces two digests (tar.gz + dmg); `archive: false` only allows
           # one file and would silently drop them.
-          name: release-asset-digests-${{ matrix.target }}
+          name: release-asset-digests-${{ env.ARCHIVE }}
           path: "*.sha256"
           if-no-files-found: error
 
