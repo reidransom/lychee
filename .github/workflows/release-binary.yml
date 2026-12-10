@@ -32,48 +32,43 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  GH_REPO: ${{ github.repository }}
 
 jobs:
-  # The create-release job runs purely to initialize the GitHub release itself
-  create-release:
-    name: create-release
+  resolve-release:
+    name: resolve-release
     runs-on: ubuntu-latest
     outputs:
       tag_name: ${{ steps.get_release.outputs.tag_name }}
-      upload_url: ${{ steps.get_release.outputs.upload_url }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
       - name: Get release
         id: get_release
-        uses: bruceadams/get-release@v1.3.2
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-        # Skip step if not in the official repository as it would fail.
-        # Instead fail at the end of this workflow.
-        if: ${{ github.repository == 'lycheeverse/lychee' }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName -- "$RELEASE_TAG")
+          echo "tag_name=$tag" >> "$GITHUB_OUTPUT"
 
   upload-schema:
-    needs: [create-release]
-    if: github.repository == 'lycheeverse/lychee'
+    needs: [resolve-release]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout release
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.create-release.outputs.tag_name }}
+          ref: ${{ needs.resolve-release.outputs.tag_name }}
 
       - name: Upload configuration schema
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.create-release.outputs.tag_name }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag_name }}
         # Replace an existing schema.json so rerunning the workflow doesn't fail.
         run: gh release upload "$RELEASE_TAG" docs/schema.json --clobber
 
   build-release:
     name: build-release
-    needs: ["create-release"]
+    needs: [resolve-release]
     runs-on: ${{ matrix.os }}
     env:
       # For some builds, we use cross to test on 32-bit and big-endian systems.
@@ -404,22 +399,15 @@ jobs:
           echo "ASSET=${ASSET} $ARCHIVE.dmg" >> $GITHUB_ENV
           echo "ASSET_SUM=${ASSET_SUM} $ARCHIVE.dmg.sha256" >> $GITHUB_ENV
 
-      - name: Check if possible to release
-        if: ${{ needs.create-release.outputs.upload_url == '' }}
-        shell: bash
-        run: |
-          echo "Releasing only works on the master/main branch in the official repository."
-          exit 1
-
       - name: Upload release archive
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag_name }}
         shell: bash
         run: |
-          version="${{ needs.create-release.outputs.tag_name }}"
           # `--clobber` overwrites existing assets instead of failing, keeping
           # uploads idempotent across reruns or overlapping triggers.
-          gh release upload "$version" ${{ env.ASSET }} ${{ env.ASSET_SUM }} --clobber
+          gh release upload "$RELEASE_TAG" ${{ env.ASSET }} ${{ env.ASSET_SUM }} --clobber
 
       - name: Upload release asset digests
         uses: actions/upload-artifact@v7
@@ -433,7 +421,7 @@ jobs:
           if-no-files-found: error
 
   binstall-check:
-    needs: [build-release]
+    needs: [resolve-release, build-release]
     runs-on: ubuntu-latest
     env:
       # Avoid 403 rate-limit failures when binstall queries GitHub releases.
@@ -442,9 +430,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: cargo-bins/cargo-binstall@main
 
-      # Uses nightly to preview upcoming release archive changes.
-      - run: sed -i.bak 's|/{ name }-v{ version }/|/nightly/|' lychee-bin/Cargo.toml
-        if: github.event.release.prerelease
+      - name: Point binstall at this release
+        env:
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag_name }}
+        run: |
+          sed -i.bak "s|{ repo }/releases/download/{ name }-v{ version }/|https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/|" lychee-bin/Cargo.toml
 
       # Use `--manifest-path .` so binstall validates the in-tree binstall metadata.
       - run: cargo binstall --manifest-path . --strategies crate-meta-data lychee --no-confirm --verbose
